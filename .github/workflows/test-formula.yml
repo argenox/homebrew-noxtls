@@ -1,0 +1,108 @@
+name: Test Homebrew Formula
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+jobs:
+  test-formula:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout tap
+        uses: actions/checkout@v4
+
+      - name: Install and test formula from source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          set -euo pipefail
+          TAP_DIR="$(brew --repository)/Library/Taps/argenox/homebrew-noxtls"
+          mkdir -p "$(dirname "$TAP_DIR")"
+          rm -rf "$TAP_DIR"
+          ln -s "$GITHUB_WORKSPACE" "$TAP_DIR"
+
+          brew install --build-from-source --verbose argenox/noxtls/noxtls
+          brew test --verbose argenox/noxtls/noxtls
+
+      - name: Verify installed SDK via pkg-config and CMake
+        run: |
+          set -euo pipefail
+          PREFIX="$(brew --prefix noxtls)"
+          EXPECTED_VER="$(awk '/^# noxtls formula version:/ { print $5 }' Formula/noxtls.rb)"
+          echo "Verifying NoxTLS $EXPECTED_VER installed at $PREFIX"
+
+          # Verify CLI tools run cleanly
+          "$PREFIX/bin/noxtls" -h | grep -q "Supported Commands"
+          "$PREFIX/bin/tlscurl" -h | grep -q "Usage:"
+          "$PREFIX/bin/certgen" -h | grep -q "Commands"
+
+          WORKDIR="$(mktemp -d)"
+          cat > "$WORKDIR/smoke.c" <<'EOF'
+          #include <stdio.h>
+          #include <string.h>
+          #include "noxtls_version.h"
+          #include "noxtls_sha256.h"
+          #include "noxtls_aes_gcm.h"
+          #include "noxtls_tls_common.h"
+
+          int main(void) {
+              noxtls_sha_ctx_t sha;
+              uint8_t digest[HASH_SHA256_OUT_LEN];
+              const uint8_t msg[3] = {'a', 'b', 'c'};
+              static const uint8_t expected_sha[32] = {
+                  0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,
+                  0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+                  0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,
+                  0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
+              };
+              if (noxtls_sha256_init(&sha, NOXTLS_HASH_SHA256) != NOXTLS_RETURN_SUCCESS) return 1;
+              if (noxtls_sha256_update(&sha, msg, sizeof(msg)) != NOXTLS_RETURN_SUCCESS) return 2;
+              if (noxtls_sha256_finish(&sha, digest) != NOXTLS_RETURN_SUCCESS) return 3;
+              if (memcmp(digest, expected_sha, sizeof(expected_sha)) != 0) return 4;
+
+              uint8_t key[16] = {0};
+              uint8_t nonce[12] = {0};
+              uint8_t pt[16] = "NoxTLS-v0.5.50!";
+              uint8_t ct[16] = {0};
+              uint8_t dec[16] = {0};
+              uint8_t tag[16] = {0};
+              if (noxtls_aes_gcm_encrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, pt, sizeof(pt), ct, tag) != NOXTLS_RETURN_SUCCESS) return 5;
+              if (noxtls_aes_gcm_decrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, ct, sizeof(ct), tag, dec) != NOXTLS_RETURN_SUCCESS) return 6;
+              if (memcmp(pt, dec, sizeof(pt)) != 0) return 7;
+
+              tls_context_t tls;
+              if (noxtls_tls_context_init(&tls, TLS_ROLE_CLIENT, TLS_VERSION_1_3) != NOXTLS_RETURN_SUCCESS) return 8;
+              noxtls_tls_context_free(&tls);
+
+              printf("NOXTLS_SMOKE_OK %s\n", NOXTLS_VERSION_STRING);
+              return 0;
+          }
+          EOF
+
+          # 1) Compile & run via pkg-config
+          PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" \
+            cc "$WORKDIR/smoke.c" -o "$WORKDIR/smoke_pc" \
+            $(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --cflags --libs noxtls)
+          OUT_PC="$("$WORKDIR/smoke_pc")"
+          echo "pkg-config smoke: $OUT_PC"
+          test "$OUT_PC" = "NOXTLS_SMOKE_OK $EXPECTED_VER"
+
+          # 2) Compile & run via CMake find_package(NoxTLS)
+          cat > "$WORKDIR/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          project(noxtls_homebrew_smoke C)
+          find_package(NoxTLS REQUIRED)
+          add_executable(smoke_cmake smoke.c)
+          target_link_libraries(smoke_cmake PRIVATE NoxTLS::noxtls)
+          EOF
+          cmake -S "$WORKDIR" -B "$WORKDIR/build" -DCMAKE_PREFIX_PATH="$PREFIX"
+          cmake --build "$WORKDIR/build"
+          OUT_CM="$("$WORKDIR/build/smoke_cmake")"
+          echo "CMake smoke: $OUT_CM"
+          test "$OUT_CM" = "NOXTLS_SMOKE_OK $EXPECTED_VER"

@@ -1,10 +1,9 @@
-# noxtls formula version: 0.2.61
+# noxtls formula version: 0.5.50
 class Noxtls < Formula
   desc "Lightweight TLS and cryptography library for embedded systems"
   homepage "https://noxtls.com"
-  url "https://github.com/argenox/noxtls/archive/67e6ae1b71b7a48b0caa275bdfa329eff6d92a8e.tar.gz"
-  version "0.2.61"
-  sha256 "413cddeb12208bd4184f7e6ca687b194bd945a73dc7c1f5f1ccc5f43431f0bf2"
+  url "https://github.com/argenox/noxtls/archive/refs/tags/v0.5.50.tar.gz"
+  sha256 "f97b2b48e5df99fc6837a2a7994d30272f29f74d54b326e423be1746408d9e67"
   license "GPL-2.0"
   head "https://github.com/argenox/noxtls.git", branch: "master"
 
